@@ -1,0 +1,26 @@
+{
+  "gateway": {
+    "http": {
+      "endpoints": {
+        "chatCompletions": {
+          "enabled": true
+        }
+      }
+    }
+  },
+  "mcp": {
+    "servers": {
+      "phone": {
+        "url": "http://<NAS_LAN_IP>:18766/mcp",
+        "transport": "streamable-http",
+        "headers": {
+          "Authorization": "Bearer <REDACTED_OPENCLAW_MODEM_TOKEN>"
+        }
+      },
+      "agent-hub": {
+        "url": "http://<NAS_LAN_IP>:28400/mcp",
+        "transport": "streamable-http"
+      }
+    }
+  }
+}

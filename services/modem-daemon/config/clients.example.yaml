@@ -1,0 +1,40 @@
+# modem-daemon v2.1 多租户客户端注册表模板
+# 复制为 data/clients.yaml 并设置 chmod 600；支持按 mtime 热加载。
+# 生产环境建议使用 "sha256:<64位十六进制摘要>" 存储，避免明文 Token 落盘。
+clients:
+  hermes:
+    token: "sha256:<REPLACE_WITH_SHA256_OF_HERMES_TOKEN>"
+    role: admin
+    enabled: true
+    max_sms_per_hour: 30
+    max_calls_per_hour: 20
+    allow_stt: true
+    allow_at: true
+    description: "Hermes main controller (sole inbound answer & owner task handler)"
+  openclaw:
+    token: "sha256:<REPLACE_WITH_SHA256_OF_OPENCLAW_TOKEN>"
+    role: client
+    enabled: true
+    max_sms_per_hour: 15
+    max_calls_per_hour: 10
+    allow_stt: true
+    allow_at: false
+    description: "OpenClaw gateway agents"
+  mausbot:
+    token: "sha256:<REPLACE_WITH_SHA256_OF_MAUSBOT_TOKEN>"
+    role: client
+    enabled: true
+    max_sms_per_hour: 15
+    max_calls_per_hour: 10
+    allow_stt: true
+    allow_at: false
+    description: "OpenMausBot via phone_proxy.cjs"
+  grokbot:
+    token: "sha256:<REPLACE_WITH_SHA256_OF_GROKBOT_TOKEN>"
+    role: client
+    enabled: true
+    max_sms_per_hour: 10
+    max_calls_per_hour: 8
+    allow_stt: false
+    allow_at: false
+    description: "GrokBot over Tailscale private network (<TAILSCALE_IP>:18766) & reverse WS bridge"

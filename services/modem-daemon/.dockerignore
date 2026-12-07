@@ -1,0 +1,9 @@
+data/
+watchdog-state/
+.env*
+*.bak*
+bak-*
+app.bak-*
+app.snapshot-*
+**/__pycache__/
+*.pyc

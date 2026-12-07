@@ -1,0 +1,51 @@
+# modem-daemon 热加载 DTMF IVR 路由配置模板
+# 复制为 data/ivr.yaml；将 enabled 设为 false 可立即回滚为仅 Hermes 接听。
+enabled: true
+allowed_numbers:
+  - "181****9601"
+answer_delay_s: 0.8
+digit_timeout_s: 6.0
+health_timeout_s: 3.0
+default_key: "2"
+fallback_key: "1"
+max_turns: 20
+barge_in: true
+filler_delay_s: 2.5
+keepalive_s: 8.0
+filler_text: ""
+keepalive_text: ""
+defer_text: "好的，这个任务需要一点时间处理，我已经交给 GrokBot 在后台执行，先挂断电话，等它处理完马上给您回电话汇报。再见！"
+welcome_prompt: "欢迎致电语音助手。Hermes 请按 1，GrokBot 请按 2，MausBot 请按 3，龙虾请按 4。不按键，默认与 GrokBot 通话。"
+
+routes:
+  "1":
+    name: "Hermes"
+    kind: "hermes_openai"
+    url: "http://hermes:8642/v1/chat/completions"
+    model: "hermes-agent"
+    token_env: "HERMES_API_TOKEN"
+    session_user: "phone-hermes"
+  "2":
+    name: "GrokBot"
+    kind: "grokbot_bridge"
+    client_id: "grokbot"
+    fast_timeout_s: 12.0
+    filler_delay_s: 2.5
+    keepalive_s: 30.0
+    filler_text: ""
+    defer_text: "好的，这个任务需要一点时间处理，我已经交给 GrokBot 在后台执行，先挂断电话，等它处理完马上给您回电话汇报。再见！"
+  "3":
+    name: "MausBot"
+    kind: "openmausbot"
+    base_url: "http://openmausbot:8080"
+    bot_id: "<OPENMAUSBOT_BOT_ID>"
+    thread_id: "<OPENMAUSBOT_THREAD_ID>"
+    token_env: "OPENMAUSBOT_TOKEN"
+  "4":
+    name: "龙虾"
+    kind: "openclaw_openai"
+    url: "http://<NAS_LAN_IP>:18789/v1/chat/completions"
+    model: "openclaw:gm"
+    agent_id: "gm"
+    token_env: "OPENCLAW_GATEWAY_TOKEN"
+    session_user: "phone-openclaw-gm"

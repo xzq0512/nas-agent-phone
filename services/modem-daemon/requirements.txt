@@ -1,0 +1,8 @@
+mcp==1.26.0
+uvicorn==0.38.0
+pyserial==3.5
+python-gsmmodem-new==0.13.0
+faster-whisper==1.1.1
+requests==2.32.3
+websockets==17.4
+PyYAML==6.0.3

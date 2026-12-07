@@ -1,0 +1,70 @@
+# Hermes Agent 专职通话助理（profile: phone）配置模板
+# 路径（容器内）：/opt/data/profiles/phone/config.yaml
+
+model:
+  default: deepseek-flash
+  provider: deepseek
+  base_url: https://api.deepseek.com/v1
+agent:
+  reasoning_effort: none
+
+mcp_servers:
+  phone:
+    url: http://modem-daemon:8765/mcp
+    headers:
+      Authorization: Bearer <REDACTED_HERMES_MODEM_TOKEN>
+    enabled: true
+    timeout: 900
+    connect_timeout: 30
+  hindsight:
+    url: http://<NAS_LAN_IP>:8888/mcp/
+    enabled: true
+    keepalive_interval: 300
+    timeout: 120
+  agent-hub:
+    url: http://<NAS_LAN_IP>:28400/mcp
+    headers:
+      Authorization: Bearer ${AGENT_HUB_MCP_TOKEN}
+    enabled: true
+    timeout: 300
+    connect_timeout: 30
+
+tts:
+  provider: edge
+  edge:
+    voice: zh-CN-XiaoxiaoNeural
+
+stt:
+  enabled: true
+  provider: openai
+  language: zh
+  openai:
+    model: whisper-small
+    language: zh
+    base_url: http://<NAS_LAN_IP>:18766/v1
+    api_key: <REDACTED_HERMES_MODEM_TOKEN>
+    timeout: 120
+
+# 主配置文件（/opt/data/config.yaml）中的 Webhook 路由配置片段：
+# platforms:
+#   webhook:
+#     enabled: true
+#     extra:
+#       port: 8644
+#       rate_limit: 30
+#       routes:
+#         phone:
+#           description: "NAS 电话卡来电、未接来电、新短信"
+#           profile: phone
+#           secret: <REDACTED_WEBHOOK_SECRET>
+#           events: [incoming_call, missed_call, sms_received]
+#           deliver: photon
+#           deliver_extra:
+#             chat_id: "any;-;+86181****9601"
+#         task:
+#           description: "电话中交代的异步任务回报"
+#           secret: <REDACTED_WEBHOOK_SECRET>
+#           events: [phone_task]
+#           deliver: photon
+#           deliver_extra:
+#             chat_id: "any;-;+86181****9601"

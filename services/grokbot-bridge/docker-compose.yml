@@ -1,0 +1,35 @@
+name: grokbot-bridge
+
+services:
+  grokbot-bridge:
+    build: .
+    image: grokbot-bridge:local
+    container_name: grokbot-bridge
+    restart: unless-stopped
+    env_file: .env
+    network_mode: bridge
+    ports:
+      # 仅绑定内网地址（不暴露公网）
+      - "${BIND_IP:-192.168.1.x}:${HOST_PORT:-18770}:8765"
+    volumes:
+      - ./data:/data
+    dns:
+      - 192.168.1.1
+      - 223.5.5.5
+      - 114.114.114.114
+    environment:
+      TZ: Asia/Shanghai
+      HTTP_PORT: "8765"
+      DATA_DIR: /data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 40s

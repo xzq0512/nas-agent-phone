@@ -1,0 +1,36 @@
+# Secrets & credentials
+.env
+.env.*
+!.env.example
+**/clients.yaml
+**/ivr.yaml
+**/webhooks.yaml
+**/phone_credential.json
+
+# Runtime databases, logs, audio recordings, models & caches
+*.db
+*.db-*
+*.sqlite*
+*.log
+*.wav
+*.opus
+*.pcm
+*.mp3
+*.onnx
+services/modem-daemon/data/
+services/modem-daemon/watchdog-state/
+services/grokbot-bridge/data/
+
+# Python & Node artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+node_modules/
+
+# Backups & OS files
+*.bak
+*.bak-*
+*.orig
+.DS_Store

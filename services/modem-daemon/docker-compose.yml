@@ -1,0 +1,30 @@
+services:
+  modem-daemon:
+    build: .
+    image: modem-daemon:local
+    container_name: modem-daemon
+    restart: unless-stopped
+    env_file: .env
+    devices:
+      # AT 串口：Quectel EC20 为 if02（ttyUSB2）；SIMCom A7670 为 if05。
+      # 请在 .env 中通过 /dev/serial/by-id/... 固定设备路径，防止重启漂移。
+      - "${MODEM_DEVICE:-/dev/serial/by-id/usb-Quectel_EC20-CE-HDLG_0123456789ABCDEF-if02-port0}:/dev/modem"
+      # Quectel EC20 USB Audio Class (UAC) 实时通话声卡直通
+      - "/dev/snd:/dev/snd"
+    ports:
+      # 仅绑定局域网/Tailscale 内网地址，禁止暴露公网
+      - "${BIND_IP:-192.168.1.x}:${HOST_PORT:-18766}:8765"
+    volumes:
+      - ./data:/data
+    # 如宿主机首个 DNS 不可达，显式指定内网与公共 DNS 避免解析阻塞
+    dns:
+      - 192.168.1.1
+      - 223.5.5.5
+      - 114.114.114.114
+
+# 复用既有 Agent 网络，使同网容器可通过 http://modem-daemon:8765/mcp 访问
+# 若首次部署且无既有网络，请先执行: docker network create hermer_hermes_net
+networks:
+  default:
+    name: hermer_hermes_net
+    external: true
