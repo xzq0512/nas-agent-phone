@@ -1031,6 +1031,16 @@ class Talker:
             except Exception as e:
                 log.warning("converse preload_text failed: %s", e)
         call_id = self.p.call.call_id
+        if not (opening and opening.strip()):
+            fallback_open = (preload_text or "").strip() or (
+                self.p.consume_unspoken_preload(call_id) if hasattr(self.p, "consume_unspoken_preload") else ""
+            )
+            if fallback_open:
+                opening = fallback_open
+                log.info(
+                    "converse: empty opening promoted from unspoken preload_text (call_id=%s, len=%d)",
+                    call_id, len(opening),
+                )
         if owner is None:
             from phone import _HERMES_OWNERS
             is_hermes_call = (self.p.call.owner_client_id or "hermes") in _HERMES_OWNERS
@@ -1078,13 +1088,23 @@ class Talker:
         from phone import CallConflictError
         self.p._require_active()
         self.p.require_call_owner(client_id, is_admin=is_admin)
+        call_id = self.p.call.call_id
+        if not (opening and opening.strip()):
+            fallback_open = (preload_text or "").strip() or (
+                self.p.consume_unspoken_preload(call_id) if hasattr(self.p, "consume_unspoken_preload") else ""
+            )
+            if fallback_open:
+                opening = fallback_open
+                log.info(
+                    "converse_start: empty opening promoted from unspoken preload_text (call_id=%s, len=%d)",
+                    call_id, len(opening),
+                )
         for _pt in (opening, preload_text):
             if _pt and _pt.strip():
                 try:
                     self.p.preload_tts(_pt, wait=False)
                 except Exception as e:
                     log.warning("converse_start preload failed: %s", e)
-        call_id = self.p.call.call_id
         with self._jobs_lock:
             for j in self._jobs.values():
                 if j["status"] == "running" and j["call_id"] == call_id:

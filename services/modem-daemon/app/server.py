@@ -123,7 +123,8 @@ async def invoke_tool(tool_name: str, fn, *a, target: str = "", **kw) -> CallToo
         return _to_tool_result({"ok": False, "status": 403, "error_code": "FORBIDDEN", "error": msg})
     res = await run(fn, *a, **kw)
     ok = not (isinstance(res, dict) and res.get("ok") is False)
-    sc = res.get("status", 200 if ok else 500) if isinstance(res, dict) else 200
+    raw_sc = res.get("status") if isinstance(res, dict) else None
+    sc = raw_sc if isinstance(raw_sc, int) and not isinstance(raw_sc, bool) else (200 if ok else 500)
     detail = "" if ok else str(res.get("error_code") or res.get("error", ""))[:200]
     phone.audit(c.client_id, tool_name, target=target, call_id=phone.call.call_id or "",
                 ok=ok, status_code=sc, detail=detail)
@@ -161,23 +162,34 @@ async def wait_events(since_id: int = 0, wait_s: int = 30) -> CallToolResult:
 @mcp.tool()
 async def call(number: str, wait_answer_s: int = 45, preload_text: str = "") -> CallToolResult:
     """拨打电话，等待对方接听（最多 wait_answer_s 秒）。返回通话状态；state=active 表示已接通。
-    preload_text: 可选开场白文本；ATD 拨号发出后在振铃期后台异步合成并转码为 8k PCM 存入内存与本地缓存，接通即秒播。"""
+    preload_text: 可选开场白预热文本；ATD 拨号发出后仅在振铃期后台预合成 8k PCM 写入缓存，接通后【不会自动播放】！
+    接通（state=active）后必须立即调用 converse(opening=播报文本, ...) 或 say(text=...) 才会实际发声（命中缓存秒播）。"""
     c = _client()
-    return await invoke_tool("call", phone.dial, number, wait_answer_s,
-                             target=number, client_id=c.client_id, max_per_hour=c.max_calls_per_hour,
-                             preload_text=preload_text)
+
+    def go():
+        res = phone.dial(number, wait_answer_s, client_id=c.client_id,
+                         max_per_hour=c.max_calls_per_hour, preload_text=preload_text)
+        if isinstance(res, dict) and res.get("state") == "active" and preload_text and preload_text.strip():
+            res = dict(res)
+            res["preload_cached_not_played"] = True
+            res["next_action_hint"] = (
+                "preload_text 仅完成缓存预合成，尚未播放；请立即调用 converse(opening=播报文本, ...) 或 say(text=...) 触发播报。"
+            )
+        return res
+
+    return await invoke_tool("call", go, target=number)
 
 
 @mcp.tool()
 async def answer_call(preload_text: str = "") -> CallToolResult:
-    """接听当前来电（仅 Hermes 主控权限）。可选 preload_text 提前预热开场白 PCM。"""
+    """接听当前来电（仅 Hermes 主控权限）。可选 preload_text 提前预热开场白 PCM 缓存（不会自动播放，接通后需调用 say 或 converse(opening=...) 触发发声）。"""
     c = _client()
     return await invoke_tool("answer_call", phone.answer, client_id=c.client_id, preload_text=preload_text)
 
 
 @mcp.tool()
 async def preload_tts(text: str, wait: bool = False) -> CallToolResult:
-    """预合成并转码 TTS 为 EC20 原生 8k/16bit/mono PCM，写入内存与 /data/tts_cache/ 本地缓存。
+    """预合成并转码 TTS 为 EC20 原生 8k/16bit/mono PCM，写入内存与 /data/tts_cache/ 本地缓存（仅预热缓存，不会自动播放；实际发声需调用 say 或 converse(opening=...)）。
     可在拨号前、振铃期或任意时刻调用；wait=False 立即返回后台异步执行，wait=True 等待合成完成。"""
     return await invoke_tool("preload_tts", phone.preload_tts, text, wait, target=f"len={len(text)}")
 
@@ -239,24 +251,27 @@ async def listen_turn(max_s: int = 15, start_timeout_s: int = 6, ack: str = "") 
 @mcp.tool()
 async def converse(instructions: str = "", opening: str = "喂，你好，可以听到吗？", max_turns: int = 10,
                    hangup_at_end: bool = True, preload_text: str = "") -> CallToolResult:
-    """在已接通的电话里同步进行多轮自然对话，结束后返回完整 transcript。长通话建议用 converse_start 异步执行。"""
+    """在已接通的电话里同步进行多轮自然对话，结束后返回完整 transcript。长通话建议用 converse_start 异步执行。
+    opening: 接通后立即向对方播报的开场白文本；除非已用 say() 播报过，切勿传空字符串 ""（若本通电话尚未发声且 call 时传入过 preload_text，传空 opening 会自动回退播报该 preload_text）。"""
     c = _client()
 
     def go():
         phone.require_call_owner(c.client_id, is_admin=c.is_admin)
         return talker.converse(instructions, opening, max_turns, "", hangup_at_end, preload_text=preload_text)
-    return await invoke_tool("converse", go, target=f"turns={max_turns}")
+    return await invoke_tool("converse", go, target=f"turns={max_turns},open={len((opening or '').strip())}")
 
 
 @mcp.tool()
 async def converse_start(instructions: str = "", opening: str = "喂，你好，可以听到吗？", max_turns: int = 10,
                          hangup_at_end: bool = True, preload_text: str = "") -> CallToolResult:
     """异步启动多轮电话对话，立即返回 job_id 与 call_id，避免客户端超时；之后用 converse_status 轮询结果。
-    preload_text: 可选预备文本，启动时同步异步预合成进内存和 /data/tts_cache/。"""
+    opening: 启动后立即播报的开场白文本；切勿在未发声时传空字符串 ""（若本通电话尚未发声且有 preload_text，传空 opening 会自动回退播报该 preload_text）。
+    preload_text: 可选预备文本，启动时异步预合成进内存和 /data/tts_cache/。"""
     c = _client()
     return await invoke_tool("converse_start", talker.converse_start,
                              instructions, opening, max_turns, hangup_at_end,
-                             target=f"turns={max_turns}", client_id=c.client_id, is_admin=c.is_admin,
+                             target=f"turns={max_turns},open={len((opening or '').strip())}",
+                             client_id=c.client_id, is_admin=c.is_admin,
                              preload_text=preload_text)
 
 

@@ -129,6 +129,9 @@ class Phone:
         self.volc_asr_resource = os.environ.get("VOLC_ASR_RESOURCE", "volc.seedasr.auc").strip()
 
         self.call = CallState()
+        self._call_preload_text: str = ""
+        self._call_preload_call_id: str | None = None
+        self._call_has_spoken: bool = False
         self._call_cv = threading.Condition()
         self._audio_done = threading.Event()   # +CTTS: 0 / +AUDIOSTATE: audio play stop
         self._rec_done = threading.Event()     # +CREC: crec stop / file full
@@ -488,7 +491,21 @@ class Phone:
             lease_expires_at=now + self.call_lease_ttl,
             priority=priority,
         )
+        self._call_preload_text = ""
+        self._call_preload_call_id = self.call.call_id
+        self._call_has_spoken = False
         self._call_cv.notify_all()
+
+    def consume_unspoken_preload(self, call_id: str | None = None) -> str:
+        """Return and clear this call's preloaded text if nothing has been spoken yet."""
+        with self._call_cv:
+            if self._call_has_spoken:
+                return ""
+            if call_id is not None and self._call_preload_call_id != call_id:
+                return ""
+            text = self._call_preload_text
+            self._call_preload_text = ""
+            return text
 
     def require_call_owner(self, client_id: str | None, is_admin: bool = False,
                            allow_admin_override: bool = False) -> None:
@@ -774,8 +791,13 @@ class Phone:
             self._end_call("dial_error")
             raise
         if preload_text and preload_text.strip():
+            clean_preload = preload_text.strip()
+            with self._call_cv:
+                if self.call.call_id == cid:
+                    self._call_preload_text = clean_preload
+                    self._call_preload_call_id = cid
             try:
-                pr = self.preload_tts(preload_text, wait=False)
+                pr = self.preload_tts(clean_preload, wait=False)
                 log.info("dial ring-time preload started (call_id=%s, source=%s)", cid, pr.get("source"))
             except Exception as e:
                 log.warning("dial ring-time preload failed: %s", e)
@@ -799,8 +821,13 @@ class Phone:
             self.call.owner_client_id = client_id or "hermes"
             self.call.lease_expires_at = time.time() + self.call_lease_ttl
         if preload_text and preload_text.strip():
+            clean_preload = preload_text.strip()
+            with self._call_cv:
+                if self.call.state in ("incoming", "waiting", "active"):
+                    self._call_preload_text = clean_preload
+                    self._call_preload_call_id = self.call.call_id
             try:
-                self.preload_tts(preload_text, wait=False)
+                self.preload_tts(clean_preload, wait=False)
             except Exception as e:
                 log.warning("answer preload failed: %s", e)
         if self.ec20:
@@ -899,6 +926,7 @@ class Phone:
                 log.warning("TTS end not reported")
             if self.call.state != "active":
                 return {"ok": False, "reason": "call ended while speaking"}
+        self._call_has_spoken = True
         return {"ok": True, "engine": "module"}
 
     def _volc_tts(self, text: str) -> bytes:
@@ -1016,6 +1044,8 @@ class Phone:
             except Exception as e:
                 log.warning("tts_cache put after stream failed: %s", e)
         r.update(engine="uac-stream", ok=self.call.state == "active")
+        if r.get("ok") or r.get("audio_s"):
+            self._call_has_spoken = True
         return r
 
     def play_audio_bytes(self, audio: bytes, interrupt=None, client_id: str | None = None, is_admin: bool = False) -> dict:
@@ -1043,6 +1073,8 @@ class Phone:
             secs = _duration(audio) + 10
             if not self._audio_done.wait(timeout=secs):
                 self.modem.cmd("AT+CCMXSTOP", timeout=5, check=False)
+            if self.call.state == "active":
+                self._call_has_spoken = True
             return {"ok": self.call.state == "active", "engine": "file", "format": fmt}
         raise last or RuntimeError("playback failed")
 
@@ -1055,6 +1087,8 @@ class Phone:
         ended = lambda: self.call.state != "active" or (interrupt is not None and interrupt())
         r = self.uac.play(pcm, wait=wait, interrupt=ended if wait else None)
         r.update(engine="uac", ok=self.call.state == "active")
+        if r.get("ok") or r.get("audio_s"):
+            self._call_has_spoken = True
         return r
 
     def stop_audio(self) -> dict:
