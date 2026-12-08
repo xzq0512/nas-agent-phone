@@ -142,6 +142,36 @@ nas-agent-phone/
    ```
 4. **按需接入四大 Agent**：参考 [docs/agent-integration.md](docs/agent-integration.md) 与 `integrations/` 下对应目录配置即可。
 
+### 5. AI Agent 一键自动部署提示词（推荐）
+
+如果你正在使用支持终端与 Docker 操作的 AI Agent（如 Claude Code、Codex、Hermes、OpenClaw 等），可将本仓库克隆到目标宿主机（NAS 或 Linux 电脑），并直接把下面这段提示词发给 AI Agent 让它全自动完成部署与联调：
+
+> ```text
+> 请根据当前仓库的文档与脚本，帮我在这台机器上自动部署并打通「NAS Agent Phone Gateway（Quectel EC20 / EC20CEHDLG USB 4G 语音短信网关）」。
+>
+> 请严格按以下步骤执行并逐步汇报结果：
+> 1. 硬件与设备检查：
+>    - 运行 `lsusb` 确认已插入 Quectel EC20（`2c7c:0125`，型号 EC20CEHDLG）；
+>    - 检查 `/dev/serial/by-id/` 找到 `-if02-port0` 的 AT 控制串口路径；
+>    - 运行 `aplay -l` 与 `arecord -l` 确认已识别免驱 UAC 声卡（如 `EC20CEHDLG`）。
+>    - 若缺少设备节点，立即停止并提示我检查 USB 插口或独立供电。
+> 2. 生成配置与多租户凭据（禁止将真实密钥写入仓库跟踪文件）：
+>    - 阅读 `docs/deployment-guide.md` 与 `services/modem-daemon/`；
+>    - 复制 `.env.example` 为 `.env`（`chmod 600`），复制 `config/clients.example.yaml` 为 `data/clients.yaml`（`chmod 600`），复制 `config/ivr.example.yaml` 为 `data/ivr.yaml`；
+>    - 为我生成高熵随机 Token 及其 `sha256:` 摘要填入 `data/clients.yaml`（保留各 Agent 的 RBAC 权限与配额）；
+>    - 向我询问必需的未知参数（如本机内网 IP、机主手机号、语音引擎方案：火山引擎 / 豆包 Seeduplex / 本地 SenseVoice+Kokoro、以及需接入的 Agent）。
+> 3. 构建并启动服务：
+>    - 确认 Docker 网络（复用已有网络或创建 `hermer_hermes_net`）并检查端口 `18766` 是否空闲；
+>    - 启动 `services/modem-daemon`（`docker compose up -d --build`），按需启动 `grokbot-bridge`、`asr-local`、`kokoro-gw`；
+>    - 将 `watchdog.sh` 追加配置到宿主机 `crontab`（只追加，不覆盖现有定时任务）。
+> 4. 免拨号全链路冒烟验证（不要私自外呼真机）：
+>    - 验证 `GET /health` 返回 `modem_connected: true`；
+>    - 验证 `GET /status` 显示 `+CPIN: READY`、`+CSQ` 信号正常且 VoLTE IMS（`+QCFG: "ims",0,1`）已注册；
+>    - 视情况通过 `POST /ivr/test` 验证已接入的 Agent 路由连通性。
+> 5. 接入我的主流 Agent：
+>    - 根据 `docs/agent-integration.md` 与 `integrations/` 目录，帮我接入我指定的 Agent（GrokBot / Hermes Agent / OpenClaw / MausBot），输出最终接入配置摘要与测试指令。
+> ```
+
 ---
 
 ## 七、隐私与脱敏声明
