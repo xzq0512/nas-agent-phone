@@ -1,6 +1,6 @@
 # NAS Agent Phone Gateway — 让主流 AI Agent 拥有真实手机号
 
-> **打电话 · 接电话 · 发短信 · 收短信** —— 基于 NAS + 4G USB 语音模组的多租户智能通信网关，已完整打通 **GrokBot、Hermes Agent、OpenClaw（龙虾）、MausBot（OpenMausBot）** 四大主流 Agent 生态。
+> **打电话 · 接电话 · 发短信 · 收短信** —— 基于 **Quectel EC20（具体型号：`EC20CEHDLG`）USB 4G 语音模组**（直接插在电脑或 NAS 的 USB 接口上）构建的多租户智能通信网关，已完整打通 **GrokBot、Hermes Agent、OpenClaw（龙虾）、MausBot（OpenMausBot）** 四大主流 Agent 生态。
 
 本仓库完整打包了部署在极空间 NAS 上的多 Agent 实体电话与短信网关源码、各 Agent 桥接适配器与技能（Skills）、脱敏配置模板，以及从硬件选型、容器部署到多端联通的完整工程方案。
 
@@ -66,12 +66,18 @@ flowchart TB
 
 ---
 
-## 四、硬件设备概览
+## 四、硬件设备概览（Quectel EC20 / `EC20CEHDLG` USB 直插）
+
+本项目使用的核心通信硬件为 **移远 Quectel EC20**，**具体型号为 `EC20CEHDLG`**（模组丝印 `EC20CEHDLG-128-SNNS`，MiniPCIe 转 USB-A 4G 语音棒形态）。使用时只需将 SIM 卡插入卡槽，再**将该 USB 设备直接插到电脑或 NAS 主机的 USB 接口上**即可工作（无需额外音频线，通话语音通过 USB UAC 免驱声卡直接传输）。
+
+| 成品 USB 棒外观（直接插在电脑 / NAS USB 口） | 内部硬件（Quectel EC20 · `EC20CEHDLG`） |
+| :---: | :---: |
+| <img src="docs/images/quectel-ec20cehdlg-usb-dongle.jpg" width="380" alt="Quectel EC20CEHDLG USB 棒外观" /> | <img src="docs/images/quectel-ec20cehdlg-board.jpg" width="380" alt="Quectel EC20CEHDLG 内部主板" /> |
 
 | 组件 | 生产配置 | 说明 |
 |---|---|---|
-| **宿主机** | 极空间 ZSpace NAS（x86_64 Linux，局域网 `<NAS_LAN_IP>`） | 运行 Docker 栈与本地语音服务 |
-| **4G 语音模组** | **Quectel EC20-CE-HDLG**（USB ID `2c7c:0125`，支持 UAC 声卡与 VoLTE） | 替代早期原型 SIMCom A7670G（无实时音频） |
+| **宿主机** | 极空间 ZSpace NAS 或普通电脑（x86_64 Linux，局域网 `<NAS_LAN_IP>`） | 运行 Docker 栈与本地语音服务，提供 USB 接口 |
+| **4G 语音模组** | **Quectel EC20（具体型号：`EC20CEHDLG`）**（USB ID `2c7c:0125`，支持 UAC 声卡与 VoLTE） | USB-A 直插电脑/NAS USB 口；替代早期原型 SIMCom A7670G（无实时音频） |
 | **SIM 卡与网络** | 中国电信 4G 实体卡（`190****7546`），已开通 VoLTE / IMS | 必须开启 `AT+QCFG="ims",1` 才能在电信 4G 下正常语音通话 |
 | **供电保障（关键）** | 带独立电源适配器的 **有源 USB Hub（5V/2A 以上）** 或粗短线直连 | 4G 射频起流峰值电流约 2A，普通 USB 2.0 口（0.5A）极易掉线重启（boot-loop） |
 | **设备直通节点** | AT 串口：`/dev/serial/by-id/...-if02-port0` → `/dev/modem`<br/>UAC 声卡：`/dev/snd`（ALSA `EC20CEHDLG`） | 由 `modem-daemon` 独占，禁止其他进程直接打开串口 |

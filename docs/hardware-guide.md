@@ -4,12 +4,18 @@
 
 ---
 
-## 一、当前生产硬件清单
+## 一、当前生产硬件清单（Quectel EC20 · 型号 `EC20CEHDLG`）
+
+本项目生产环境使用的硬件设备为 **移远 Quectel EC20**，**具体型号为 `EC20CEHDLG`**（模组本体丝印 `EC20CEHDLG-128-SNNS`，安装在 `MiniPCIe TO USB` 转接板上，外带保护壳）。使用时**直接插到电脑或 NAS 的 USB 接口上面**即可被 Linux 识别为串口 + 免驱 USB 声卡。
+
+| 成品 USB 棒外观（插在电脑 / NAS USB 接口上） | 拆壳实物（`QUECTEL EC20 CE HDLG`） |
+| :---: | :---: |
+| ![Quectel EC20CEHDLG USB 棒外观](images/quectel-ec20cehdlg-usb-dongle.jpg) | ![Quectel EC20CEHDLG 内部主板](images/quectel-ec20cehdlg-board.jpg) |
 
 | 组件 | 型号 / 规格 | 宿主机识别标识 | 用途 |
 |---|---|---|---|
-| **NAS 主机** | 极空间 ZSpace（x86_64 Linux） | 内网 `<NAS_LAN_IP>` | 宿主环境，运行 Docker 栈与本地语音服务 |
-| **4G 语音模组** | **移远 Quectel EC20-CE-HDLG**（全功能语音 + UAC 声卡固件） | `lsusb`: `2c7c:0125`<br/>声卡: `EC20CEHDLG` | VoLTE 语音通话、PDU 短信、DTMF 硬件检测、UAC 全双工实时音频 |
+| **宿主机** | 极空间 ZSpace NAS 或 Linux 电脑（x86_64） | 内网 `<NAS_LAN_IP>` | 宿主环境，提供 USB 接口并运行 Docker 栈与语音服务 |
+| **4G 语音模组** | **移远 Quectel EC20（具体型号：`EC20CEHDLG`）**（USB 直插形态，全功能语音 + UAC 声卡固件） | `lsusb`: `2c7c:0125`<br/>声卡: `EC20CEHDLG` | VoLTE 语音通话、PDU 短信、DTMF 硬件检测、UAC 全双工实时音频 |
 | **SIM 卡** | 中国电信 4G 卡（`190****7546`） | `+COPS: 0,0,"CHN-CT",7`<br/>`+QCFG: "ims",0,1` | 实体手机号与电信 VoLTE 通话承载 |
 | **独立供电（必需）** | 带外接电源适配器的有源 USB Hub（**5V / 2A 以上**）或粗短双头 Y 型供电线 | — | 解决射频发射瞬间峰值电流（~2A）导致的 USB 掉线重启 |
 
@@ -32,7 +38,7 @@ EC20 在 Linux 下会枚举出 4 个串口（`ttyUSB0`–`ttyUSB3`）与 1 个 U
 
 | 模组型号 | 电信 VoLTE | 实时音频通道 | 音频格式 | 对话体验 | 选型结论 |
 |---|---|---|---|---|---|
-| **Quectel EC20-CE-HDLG / EC20CEFAG（R08 固件）** | **支持**（`+QCFG: "ims",0,1`） | **USB 声卡（UAC）**，免驱 ALSA `EC20CEHDLG` | `8 kHz / 16-bit / Mono` 全双工 | **真正实时流式对话，支持随时插话打断** | **当前生产首选** |
+| **Quectel EC20（具体型号：`EC20CEHDLG`） / EC20CEFAG（R08 固件）** | **支持**（`+QCFG: "ims",0,1`） | **USB 声卡（UAC）**，免驱 ALSA `EC20CEHDLG` | `8 kHz / 16-bit / Mono` 全双工 | **真正实时流式对话，支持随时插话打断** | **当前生产首选** |
 | **SIMCom SIM7600CE** | 官方支持（买前需与卖家确认电信 VoLTE） | USB 串口 PCM（`Audio` 口，`AT+CPCMREG=1`） | `8 kHz` / `AT+CPCMFRM=1` 可切 `16 kHz` | 支持流式音频，但需通过串口收发 PCM | **备选** |
 | **SIMCom A7670G-LLSE**（`1e0e:9011`） | 支持（`AT*IMSRCFG="switch"`） | **无 UAC / 无 PCM 流**（仅支持 `AT+CCMXPLAY` / `AT+CREC` 文件级放音录音） | `8 kHz / 16-bit WAV` | **仅限回合制对话（无法插话，延迟约 2–17 秒）** | **早期原型，已退役** |
 | **Quectel EC20CEHCLG** 等变体 | 移远官方答复电信卡暂不支持 VoLTE | UAC | — | 电信卡无法通话 | **避免购买** |
