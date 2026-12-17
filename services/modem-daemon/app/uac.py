@@ -22,6 +22,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
+from typing import Any
 
 log = logging.getLogger("uac")
 
@@ -385,7 +386,7 @@ class UacAudio:
             self._job = job
             self.playing.set()
 
-        st = {"bytes": 0, "done": False, "err": None, "upstream_closed": False}
+        st: dict[str, Any] = {"bytes": 0, "done": False, "err": None, "upstream_closed": False, "last_chunk_ts": t0}
         stop_feed = threading.Event()
 
         def _close_chunks():
@@ -417,6 +418,7 @@ class UacAudio:
                             job.buf += c
                             job.total_bytes += len(c)
                         st["bytes"] += len(c)
+                        st["last_chunk_ts"] = time.time()
             except Exception as e:
                 if not stop_feed.is_set():
                     st["err"] = str(e)
@@ -440,7 +442,7 @@ class UacAudio:
             if st["done"] and time.time() - (job.first_ts or t0) > (st["bytes"] / BYTES_PER_S) + 8:
                 self.flush()
                 break
-            if not st["done"] and time.time() - t0 > 60:
+            if not st["done"] and time.time() - st["last_chunk_ts"] > 45:
                 stop_feed.set()
                 _close_chunks()
                 self.flush()

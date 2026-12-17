@@ -15,6 +15,7 @@ import threading
 import time
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
@@ -946,7 +947,7 @@ class Phone:
         return self.tts_cache.preload(text, wait=wait)
 
     def say_ec20(self, text: str, interrupt=None) -> dict:
-        """EC2x unified low-latency speech: memory/disk/inflight PCM cache first, else stream or synth+cache."""
+        """EC2x unified low-latency speech: memory/disk/inflight PCM cache first, else stream/pipeline or synth+cache."""
         self._require_active()
         pcm, src = self.tts_cache.get(text)
         if pcm is not None:
@@ -957,9 +958,57 @@ class Phone:
             r = self.say_stream(text, interrupt=interrupt)
             r.setdefault("tts_cache", "stream")
             return r
+        if len(_split_tts_chunks(text)) > 1:
+            return self.say_pipelined(text, interrupt=interrupt)
         pcm, src = self.tts_cache.get_or_synthesize(text)
         r = self.play_pcm(pcm, interrupt=interrupt)
         r["tts_cache"] = src
+        return r
+
+    def say_pipelined(self, text: str, interrupt=None) -> dict:
+        """EC2x: sentence-pipelined TTS + playback via uac.play_stream for low first-audio latency and zero gaps."""
+        self._require_active()
+        if not self.uac:
+            raise RuntimeError("no UAC sound card")
+        chunks = _split_tts_chunks(text)
+        if len(chunks) <= 1:
+            pcm, src = self.tts_cache.get_or_synthesize(text)
+            r = self.play_pcm(pcm, interrupt=interrupt)
+            r["tts_cache"] = src
+            return r
+        self._audio_on()
+        ended = lambda: self.call.state != "active" or (interrupt is not None and interrupt())
+        collected = bytearray()
+        pool = ThreadPoolExecutor(max_workers=min(3, len(chunks)), thread_name_prefix="tts-pipe")
+        futs = [pool.submit(self.tts_cache.get_or_synthesize, c) for c in chunks]
+
+        def _iter_pcm():
+            try:
+                for fut in futs:
+                    while not fut.done():
+                        if ended():
+                            return
+                        time.sleep(0.02)
+                    if ended():
+                        return
+                    pcm, _src = fut.result()
+                    if pcm:
+                        collected.extend(pcm)
+                        yield pcm
+            finally:
+                for f in futs:
+                    f.cancel()
+                pool.shutdown(wait=False, cancel_futures=True)
+
+        r = self.uac.play_stream(_iter_pcm(), interrupt=ended)
+        if collected and not r.get("interrupted") and not r.get("stream_error"):
+            try:
+                self.tts_cache.put(text, bytes(collected))
+            except Exception as e:
+                log.warning("tts_cache put after pipeline failed: %s", e)
+        r.update(engine="uac-pipeline", chunks=len(chunks), tts_cache="pipeline", ok=self.call.state == "active")
+        if r.get("ok") or r.get("audio_s"):
+            self._call_has_spoken = True
         return r
 
     def say(self, text: str, engine: str = "auto", client_id: str | None = None, is_admin: bool = False) -> dict:
@@ -1357,6 +1406,31 @@ def _split_text(text: str, n: int) -> list[str]:
     if cur.strip():
         parts.append(cur)
     return parts
+
+
+def _split_tts_chunks(text: str, first_max: int = 35, next_max: int = 90) -> list[str]:
+    """Split text on sentence/clause boundaries: short first chunk for fast TTFA, larger later chunks."""
+    parts, cur = [], ""
+    limit = first_max
+    for piece in re.split(r"(?<=[。！？!?；;，,\n])", text or ""):
+        if not piece:
+            continue
+        if len(cur) + len(piece) > limit and cur.strip():
+            parts.append(cur.strip())
+            cur = ""
+            limit = next_max
+        while len(piece) > limit:
+            if cur.strip():
+                parts.append(cur.strip())
+                cur = ""
+                limit = next_max
+            parts.append(piece[:limit].strip())
+            piece = piece[limit:]
+            limit = next_max
+        cur += piece
+    if cur.strip():
+        parts.append(cur.strip())
+    return [p for p in parts if p]
 
 
 _CODECS = {
