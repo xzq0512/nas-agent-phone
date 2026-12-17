@@ -22,11 +22,23 @@ from gsmmodem.pdu import decodeSmsPdu, encodeSmsSubmitPdu, Concatenation
 
 from modem import ATError, Modem
 from recorder import RecordingManager
+from sms_utils import advise_smsc, extract_verification_code, parse_cimi_response, parse_csca_response
 from tts_cache import TtsPcmCache
 from uac import UacAudio, find_card, RATE as UAC_RATE
 from webhooks import WebhookQueue
 
 log = logging.getLogger("phone")
+
+_END_REASON_RANK = {
+    "hangup": 1,
+    "no_carrier": 2,
+    "busy": 2,
+    "no_answer": 2,
+    "local_hangup": 3,
+    "lease_expired": 3,
+    "dial_error": 3,
+    "modem_reset": 3,
+}
 
 MODULE_PLAY_BASE = "c:/agent_play"
 PLAY_FORMAT = os.environ.get("PLAY_FORMAT", "mp3")   # mp3 | wav | amr
@@ -73,6 +85,7 @@ class CallState:
     answered_at: float | None = None
     ended_at: float | None = None
     end_reason: str | None = None
+    end_evidence: str | None = None
     owner_client_id: str | None = None
     lease_expires_at: float | None = None
     priority: str = "normal"          # owner | incoming | normal
@@ -132,6 +145,7 @@ class Phone:
         self._call_preload_text: str = ""
         self._call_preload_call_id: str | None = None
         self._call_has_spoken: bool = False
+        self._hangup_requested_call_id: str | None = None
         self._call_cv = threading.Condition()
         self._audio_done = threading.Event()   # +CTTS: 0 / +AUDIOSTATE: audio play stop
         self._rec_done = threading.Event()     # +CREC: crec stop / file full
@@ -164,7 +178,7 @@ class Phone:
                 """
                 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, type TEXT, data TEXT);
                 CREATE TABLE IF NOT EXISTS sms(id INTEGER PRIMARY KEY AUTOINCREMENT, direction TEXT, number TEXT,
-                    text TEXT, ts REAL, sent_ts TEXT, status TEXT, client_id TEXT DEFAULT '');
+                    text TEXT, ts REAL, sent_ts TEXT, status TEXT, client_id TEXT DEFAULT '', verification_code TEXT DEFAULT '');
                 CREATE TABLE IF NOT EXISTS sms_parts(ref INTEGER, number TEXT, total INTEGER, seq INTEGER, text TEXT,
                     sent_ts TEXT, ts REAL, PRIMARY KEY(ref, number, seq));
                 CREATE TABLE IF NOT EXISTS usage(ts REAL, kind TEXT, number TEXT, client_id TEXT DEFAULT '');
@@ -176,6 +190,8 @@ class Phone:
                 cols = {r["name"] for r in c.execute(f"PRAGMA table_info({tbl})").fetchall()}
                 if "client_id" not in cols:
                     c.execute(f"ALTER TABLE {tbl} ADD COLUMN client_id TEXT DEFAULT ''")
+                if tbl == "sms" and "verification_code" not in cols:
+                    c.execute("ALTER TABLE sms ADD COLUMN verification_code TEXT DEFAULT ''")
             c.commit()
 
     def audit(self, client_id: str, action: str, target: str = "", call_id: str = "",
@@ -359,8 +375,15 @@ class Phone:
                 log.warning("init: %s", e)
         log.info("modem initialised")
         self.modem_epoch = getattr(self, "modem_epoch", 0) + 1   # module files may be gone after a reset
-        self._end_call("modem_reset")                             # a call cannot survive a modem reboot
+        self._end_call("modem_reset", evidence="modem_reset")         # a call cannot survive a modem reboot
         self.emit("modem_ready")
+        _smsc, smsc_advice = self._check_smsc_advisory()
+        if smsc_advice:
+            log.warning(
+                "China Telecom CDMA SMSC %s detected; LTE gateway %s recommended (%s)",
+                smsc_advice["current"], smsc_advice["recommended"], smsc_advice["write_command"],
+            )
+            self.emit("smsc_warning", **smsc_advice)
         # pick up SMS that arrived while we were offline
         try:
             p = m.cmd("AT+CMGL=4", timeout=30, expect=("+CMGL:", ""))
@@ -374,6 +397,20 @@ class Phone:
                 m.cmd(f"AT+CMGD={idx}", timeout=10, check=False)
         except ATError as e:
             log.warning("CMGL sweep failed: %s", e)
+
+    def _check_smsc_advisory(self) -> tuple[str | None, dict[str, str] | None]:
+        imsi = None
+        smsc = None
+        try:
+            p_imsi = self.modem.cmd("AT+CIMI", timeout=5, check=False, expect=("",))
+            imsi = parse_cimi_response(p_imsi.lines)
+        except ATError:
+            pass
+        try:
+            smsc = parse_csca_response(self.modem.query("AT+CSCA?", "+CSCA:", timeout=5))
+        except ATError:
+            pass
+        return smsc, advise_smsc(imsi, smsc)
 
     def status(self) -> dict:
         out = {"port": self.modem.port_name, "connected": self.modem.connected.is_set(), "call": asdict(self.call)}
@@ -398,6 +435,11 @@ class Phone:
                 out[key] = self.modem.query(c, pre, timeout=5)
             except ATError as e:
                 out[key] = str(e)
+        smsc, smsc_advice = self._check_smsc_advisory()
+        if smsc:
+            out["smsc"] = smsc
+        if smsc_advice:
+            out["smsc_warning"] = smsc_advice
         return out
 
     def set_dtmf_callback(self, cb) -> None:
@@ -434,7 +476,7 @@ class Phone:
             st = CALL_STATES.get(int(m.group(3)), "unknown")
             direction = "in" if m.group(2) == "1" else "out"
             if st == "ended":
-                self._end_call("hangup")
+                self._end_call("hangup", evidence="clcc:ended")
             else:
                 with self._call_cv:
                     if self.call.state in ("idle", "ended"):
@@ -449,7 +491,7 @@ class Phone:
             return
         if line.startswith("VOICE CALL: END") or line in ("NO CARRIER", "BUSY", "NO ANSWER"):
             reason = {"NO CARRIER": "no_carrier", "BUSY": "busy", "NO ANSWER": "no_answer"}.get(line, "hangup")
-            self._end_call(reason)
+            self._end_call(reason, evidence=f"urc:{line.split(':', 1)[0]}")
             return
         if line.startswith("MISSED_CALL"):
             self.emit("missed_call", raw=line)
@@ -494,6 +536,7 @@ class Phone:
         self._call_preload_text = ""
         self._call_preload_call_id = self.call.call_id
         self._call_has_spoken = False
+        self._hangup_requested_call_id = None
         self._call_cv.notify_all()
 
     def consume_unspoken_preload(self, call_id: str | None = None) -> str:
@@ -567,13 +610,29 @@ class Phone:
                                      "recording_url": self.call.recording_url}, daemon=True).start()
         self._call_cv.notify_all()
 
-    def _end_call(self, reason: str) -> None:
+    def _end_call(self, reason: str, evidence: str | None = None) -> None:
         with self._call_cv:
-            if self.call.state in ("idle", "ended"):
+            if (
+                reason in ("hangup", "no_carrier")
+                and self.call.call_id
+                and self._hangup_requested_call_id == self.call.call_id
+            ):
+                reason = "local_hangup"
+                evidence = f"local_hangup({evidence})" if evidence and evidence != "local_hangup" else "local_hangup"
+            if self.call.state == "idle":
+                return
+            if self.call.state == "ended":
+                cur_rank = _END_REASON_RANK.get(self.call.end_reason or "", 0)
+                new_rank = _END_REASON_RANK.get(reason, 0)
+                if new_rank > cur_rank:
+                    self.call.end_reason = reason
+                    self.call.end_evidence = evidence or reason
+                    self._call_cv.notify_all()
                 return
             self.call.state = "ended"
             self.call.ended_at = time.time()
             self.call.end_reason = reason
+            self.call.end_evidence = evidence or reason
             self.call.lease_expires_at = None
             info = asdict(self.call)
             self._call_cv.notify_all()
@@ -659,7 +718,7 @@ class Phone:
                     self.modem.cmd("AT+CHUP", timeout=10, check=False)
                 except Exception:
                     pass
-                self._end_call("lease_expired")
+                self._end_call("lease_expired", evidence="lease_expired")
                 misses = 0
                 continue
             if not self.ec20 or self.call.state in ("idle", "ended") or not self.modem.connected.is_set():
@@ -675,7 +734,7 @@ class Phone:
                 continue
             misses += 1
             if misses >= 2 and time.time() - (self.call.started_at or 0) > 3:
-                self._end_call("hangup")
+                self._end_call("hangup", evidence="clcc:missing")
                 misses = 0
 
     # ================================================================== guards
@@ -765,9 +824,10 @@ class Phone:
             text = "".join(r["text"] for r in rows)
             sent = rows[0]["sent_ts"]
             self._exec("DELETE FROM sms_parts WHERE ref=? AND number=?", (concat.reference, number))
-        rows = self._exec("INSERT INTO sms(direction,number,text,ts,sent_ts,status) VALUES('in',?,?,?,?,'received') RETURNING id",
-                          (number, text, time.time(), sent))
-        self.emit("sms_received", sms_id=rows[0]["id"], number=number, text=text, sent_at=sent)
+        code = extract_verification_code(text)
+        rows = self._exec("INSERT INTO sms(direction,number,text,ts,sent_ts,status,verification_code) VALUES('in',?,?,?,?,'received',?) RETURNING id",
+                          (number, text, time.time(), sent, code or ""))
+        self.emit("sms_received", sms_id=rows[0]["id"], number=number, text=text, sent_at=sent, verification_code=code)
 
     # ================================================================== calls
     def dial(self, number: str, wait_answer_s: float = 45, client_id: str = "hermes",
@@ -788,7 +848,7 @@ class Phone:
                 self._pcmv(True)          # route call audio to USB before the call (Quectel UAC note)
             self.modem.cmd(f"ATD{n};", timeout=20, finals=("NO CARRIER", "BUSY", "NO ANSWER", "NO DIALTONE"))
         except Exception:
-            self._end_call("dial_error")
+            self._end_call("dial_error", evidence="dial_error")
             raise
         if preload_text and preload_text.strip():
             clean_preload = preload_text.strip()
@@ -840,10 +900,13 @@ class Phone:
             if self.call.state in ("idle", "ended"):
                 return asdict(self.call)
         self.require_call_owner(client_id, is_admin=is_admin, allow_admin_override=True)
+        with self._call_cv:
+            if self.call.state not in ("idle", "ended") and self.call.call_id:
+                self._hangup_requested_call_id = self.call.call_id
         self.modem.cmd("AT+CHUP", timeout=10, check=False)   # vendor note: use AT+CHUP, not ATH
         st = self.wait_call(("ended", "idle"), 5)
         if st["state"] not in ("ended", "idle"):
-            self._end_call("local_hangup")
+            self._end_call("local_hangup", evidence="local_hangup")
         return asdict(self.call)
 
     def _require_active(self) -> None:
