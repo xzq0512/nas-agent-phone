@@ -33,51 +33,77 @@ CHUNK_20MS_16K = 640      # 320 samples * 2 bytes = 640 bytes per 20ms
 
 
 class Upsampler8kTo16k:
-    """Fast, smooth 2x upsampler from 8kHz to 16kHz via linear interpolation without coordinate overhead."""
-    def __init__(self):
-        self.last_val = 0.0
+    """Stateful windowed-sinc half-band FIR upsampler (8 kHz -> 16 kHz)."""
+
+    def __init__(self, half_taps: int = 8):
+        # 15-tap symmetric half-band kernel at 16 kHz; odd samples interpolate 8 kHz input.
+        n = np.arange(-half_taps + 1, half_taps, dtype=np.float32)  # e.g. -7..+7 (15 taps)
+        # Ideal sinc(n/2) * Blackman window, keeping only odd indices for interpolation
+        idx = np.arange(0, 2 * half_taps - 1, dtype=np.float32) - (half_taps - 1)
+        odd_mask = (np.abs(idx) % 2) == 1
+        odd_idx = idx[odd_mask]
+        win = np.blackman(2 * half_taps - 1)[odd_mask].astype(np.float32)
+        taps = np.sinc(odd_idx * 0.5).astype(np.float32) * win
+        taps /= np.sum(taps)
+        self._taps = taps[::-1].copy()  # reversed for dot-product/convolve
+        self._k = len(taps)
+        self._half = self._k // 2
+        self._buf = np.zeros(self._k - 1, dtype=np.float32)
 
     def reset(self):
-        self.last_val = 0.0
+        self._buf.fill(0.0)
 
     def process(self, pcm_8k: bytes) -> bytes:
         if not pcm_8k:
             return b""
-        arr = np.frombuffer(pcm_8k, dtype=np.int16)
+        arr = np.frombuffer(pcm_8k, dtype=np.int16).astype(np.float32)
         n = len(arr)
         if n == 0:
             return b""
-        out = np.empty(n * 2, dtype=np.int16)
-        out[0::2] = arr
-        interp = np.empty(n, dtype=np.float32)
-        interp[:-1] = (arr[:-1].astype(np.float32) + arr[1:].astype(np.float32)) * 0.5
-        interp[-1] = arr[-1]
-        out[1::2] = np.clip(interp, -32768, 32767).astype(np.int16)
-        return out.tobytes()
+        padded = np.concatenate([self._buf, arr])
+        self._buf = padded[-(self._k - 1):].copy()
+        # Even samples: exact delayed input aligned with filter group delay (self._half - 1)
+        even = padded[self._half - 1 : self._half - 1 + n]
+        # Odd samples: FIR-interpolated midpoints
+        odd = np.convolve(padded, self._taps, mode="valid")[:n]
+        out = np.empty(n * 2, dtype=np.float32)
+        out[0::2] = even
+        out[1::2] = odd
+        return np.clip(out, -32768.0, 32767.0).astype(np.int16).tobytes()
 
 
 class Downsampler24kTo8k:
-    """3:1 decimation with 3-point moving-average smoothing and residual buffer to prevent phase click/drift."""
-    def __init__(self):
-        self.rem = np.zeros(0, dtype=np.int16)
+    """Stateful windowed-sinc anti-aliasing FIR low-pass filter + 3:1 decimator (24 kHz -> 8 kHz)."""
+
+    def __init__(self, num_taps: int = 31, cutoff_hz: float = 3600.0):
+        fc = cutoff_hz / SAMPLE_RATE_DOWN
+        m = num_taps - 1
+        n = np.arange(num_taps, dtype=np.float32) - m / 2.0
+        taps = np.sinc(2.0 * fc * n).astype(np.float32) * np.blackman(num_taps).astype(np.float32)
+        taps /= np.sum(taps)
+        self._taps = taps[::-1].copy()
+        self._pad = m
+        self._buf = np.zeros(self._pad, dtype=np.float32)
 
     def reset(self):
-        self.rem = np.zeros(0, dtype=np.int16)
+        self._buf.fill(0.0)
 
     def process(self, pcm_24k: bytes) -> bytes:
         if not pcm_24k:
             return b""
-        cur = np.frombuffer(pcm_24k, dtype=np.int16)
-        if len(self.rem):
-            cur = np.concatenate([self.rem, cur])
-        n = len(cur)
-        trim = n - (n % 3)
-        self.rem = cur[trim:]
-        if trim == 0:
+        cur = np.frombuffer(pcm_24k, dtype=np.int16).astype(np.float32)
+        if len(cur) == 0:
             return b""
-        arr = cur[:trim].astype(np.float32).reshape(-1, 3)
-        smoothed = arr[:, 0] * 0.25 + arr[:, 1] * 0.5 + arr[:, 2] * 0.25
-        return np.clip(smoothed, -32768, 32767).astype(np.int16).tobytes()
+        buf = np.concatenate([self._buf, cur])
+        valid_len = len(buf) - self._pad
+        if valid_len <= 0:
+            self._buf = buf
+            return b""
+        m = (valid_len + 2) // 3
+        filtered = np.convolve(buf, self._taps, mode="valid")
+        decimated = filtered[0 : m * 3 : 3]
+        self._buf = buf[m * 3 :].copy()
+        return np.clip(decimated, -32768.0, 32767.0).astype(np.int16).tobytes()
 
 
 class SeeduplexRunner:
@@ -100,6 +126,7 @@ class SeeduplexRunner:
 
         self.upsampler = Upsampler8kTo16k()
         self.downsampler = Downsampler24kTo8k()
+        self._fade_in_rem = 0
 
     def converse(self, system: str, opening: str = "", max_turns: int = 20, hangup_at_end: bool = True) -> dict:
         self.p._require_active()
@@ -317,15 +344,24 @@ class SeeduplexRunner:
                 current_ai_text = []
 
             elif etype == "response.output_audio.started":
+                self._fade_in_rem = 40  # 5 ms fade-in @ 8 kHz to prevent click
                 self._ensure_playback()
 
             elif etype == "response.output_audio.delta":
-                # 收到 24kHz 下行音频，带残差重采样后入低时延播放队列
+                # 收到 24kHz 下行音频，抗混叠重采样后入低时延播放队列
                 b64_delta = data.get("delta", "")
                 if b64_delta:
                     pcm_24k = base64.b64decode(b64_delta)
                     pcm_8k = self.downsampler.process(pcm_24k)
                     if pcm_8k:
+                        if self._fade_in_rem > 0:
+                            arr = np.frombuffer(pcm_8k, dtype=np.int16).astype(np.float32)
+                            k = min(len(arr), self._fade_in_rem)
+                            start_gain = (40 - self._fade_in_rem) / 40.0
+                            end_gain = (40 - self._fade_in_rem + k) / 40.0
+                            arr[:k] *= np.linspace(start_gain, end_gain, k, endpoint=False, dtype=np.float32)
+                            self._fade_in_rem -= k
+                            pcm_8k = arr.astype(np.int16).tobytes()
                         try:
                             self._audio_queue.put_nowait(pcm_8k)
                         except queue.Full:

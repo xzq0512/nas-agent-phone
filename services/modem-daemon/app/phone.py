@@ -1366,12 +1366,20 @@ _CODECS = {
 }
 
 
+_VOICE_CLARITY_AF = (
+    "highpass=f=100,lowpass=f=3700,"
+    "acompressor=threshold=-18dB:ratio=2.5:attack=10:release=100,"
+    "alimiter=limit=0.95"
+)
+
+
 def _transcode(audio: bytes, fmt: str) -> bytes:
     """Any audio -> 8kHz mono file the module can play into a call."""
     with tempfile.TemporaryDirectory() as d:
         src, dst = Path(d) / "in", Path(d) / f"out.{fmt}"
         src.write_bytes(audio)
-        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(src), *_CODECS[fmt], str(dst)],
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(src),
+                        "-af", _VOICE_CLARITY_AF, *_CODECS[fmt], str(dst)],
                        check=True, timeout=60)
         return dst.read_bytes()
 
@@ -1379,6 +1387,7 @@ def _transcode(audio: bytes, fmt: str) -> bytes:
 def to_pcm8k(audio: bytes) -> bytes:
     """Any audio -> raw 8 kHz / s16le / mono (what the EC2x UAC endpoint takes)."""
     return subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+                           "-af", _VOICE_CLARITY_AF,
                            "-f", "s16le", "-ac", "1", "-ar", str(UAC_RATE), "pipe:1"],
                           input=audio, capture_output=True, check=True, timeout=60).stdout
 

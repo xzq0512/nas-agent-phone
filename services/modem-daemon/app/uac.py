@@ -14,6 +14,7 @@ streams for the entire active call:
 """
 from __future__ import annotations
 
+import array
 import logging
 import os
 import re
@@ -32,6 +33,19 @@ FRAME_BYTES = int(BYTES_PER_S * FRAME_S)   # 320 bytes
 SILENCE_FRAME = b"\x00" * FRAME_BYTES
 PLAY_BUFFER_US = int(os.environ.get("UAC_PLAY_BUFFER_US", "80000"))
 PLAY_PERIOD_US = int(os.environ.get("UAC_PLAY_PERIOD_US", "20000"))
+FADE_IN_SAMPLES = 40              # 5 ms linear ramp @ 8 kHz to prevent start-of-utterance click
+
+
+def _fade_in_pcm(pcm: bytes, start_idx: int = 0, total_samples: int = FADE_IN_SAMPLES) -> tuple[bytes, int]:
+    """Apply a linear fade-in ramp across the first `total_samples` int16 samples."""
+    if start_idx >= total_samples or len(pcm) < 2:
+        return pcm, start_idx
+    arr = array.array("h")
+    arr.frombytes(pcm)
+    k = min(len(arr), total_samples - start_idx)
+    for i in range(k):
+        arr[i] = int(arr[i] * ((start_idx + i) / total_samples))
+    return arr.tobytes(), start_idx + k
 
 
 def find_card() -> str | None:
@@ -320,6 +334,7 @@ class UacAudio:
             return {"ok": True, "played_s": 0.0, "audio_s": 0.0, "first_audio_s": 0.0, "interrupted": False}
         self._ensure_play_stream()
         t0 = time.time()
+        pcm, _ = _fade_in_pcm(pcm)
         dur = len(pcm) / BYTES_PER_S
         job = _PlayJob(buf=bytearray(pcm), eof=True, total_bytes=len(pcm))
         with self._play_lock:
@@ -386,6 +401,7 @@ class UacAudio:
 
         def feed():
             carry = b""
+            fade_idx = 0
             try:
                 for c in chunks:
                     if stop_feed.is_set() or job.cancelled or not self._play_alive.is_set():
@@ -394,6 +410,7 @@ class UacAudio:
                     cut = len(c) - len(c) % 2
                     c, carry = c[:cut], c[cut:]
                     if c:
+                        c, fade_idx = _fade_in_pcm(c, fade_idx)
                         with self._play_lock:
                             if job.cancelled:
                                 break
